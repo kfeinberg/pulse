@@ -27,7 +27,9 @@ export interface StageDeps {
   store: PipelineStore;
   enqueue(stage: Stage, task: StageTask): Promise<void>;
   geocode(event: ScrapedEvent): Promise<ResolvedLocation | null>;
-  upsert(event: ScrapedEvent, geo: ResolvedLocation | null, addId: string): Promise<UpsertOutcome>;
+  upsert(event: ScrapedEvent, geo: ResolvedLocation | null, addId: string, context: {
+    source: string; runId: string; replayId?: string;
+  }): Promise<UpsertOutcome>;
   // Production supplies a Firestore lease; fixtures may execute inline.
   exclusive?<T>(key: string, work: () => Promise<T>): Promise<T>;
   now?: () => number;
@@ -119,7 +121,9 @@ export async function runWrite(task: StageTask, deps: StageDeps): Promise<StageR
       await deps.store.markReleased(quarantineId("write", input.id));
       return { status: "skipped", reason: "already written" };
     }
-    const outcome = await deps.upsert(input.data.event as ScrapedEvent, input.data.geo as ResolvedLocation | null, outputId);
+    const outcome = await deps.upsert(input.data.event as ScrapedEvent, input.data.geo as ResolvedLocation | null, outputId, {
+      source: input.source, runId: input.runId, replayId: task.replayId,
+    });
     await deps.store.put("written", {
       id: outputId,
       source: input.source,

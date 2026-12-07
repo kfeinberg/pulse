@@ -5,6 +5,7 @@ import type { ExtractionCache, NewItems } from "./extractionCache.js";
 import { addDays, etTimestamp, type DateParts } from "./etTime.js";
 import { resolveEventbriteUrl } from "./eventUrl.js";
 import { forcedToolInput } from "./llmTools.js";
+import { AiResponseError, observeAi } from "./aiMonitor.js";
 import { temporalExclusionReason } from "./temporalFilter.js";
 
 // A batch that produced usable events but not a complete, trustworthy result
@@ -255,30 +256,34 @@ function readExtraction(text: string): ExtractionPartition | Error {
 }
 
 async function lookupVenueLocations(client: Anthropic, event: ExtractedEvent): Promise<string[]> {
-  const input = await forcedToolInput(client, {
-    model: "claude-haiku-4-5-20251001",
-    maxTokens: 2048,
-    prompt: `An event called "${event.title}" is described as being at "${event.location}" in New York City.
+  const model = "claude-haiku-4-5-20251001";
+  return observeAi("venue_lookup", model, async ({ usage, counts }) => {
+    const input = await forcedToolInput(client, {
+      model,
+      maxTokens: 2048,
+      prompt: `An event called "${event.title}" is described as being at "${event.location}" in New York City.
 
 Based on your knowledge, what are the specific locations (venue names and addresses) where this takes place in NYC? If this is a brand, business, or chain, list their NYC locations.
 
 Report them with the report_locations tool. Each location must be a specific venue name and street address, for example "Joe's Pizza, 7 Carmine St, New York, NY". If you don't know the specific locations, report an empty list.`,
-    tool: {
-      name: "report_locations",
-      description: "Report the specific NYC venue names and street addresses for the event, or an empty list if they are unknown.",
-      schema: {
-        properties: {
-          locations: { type: "array", items: { type: "string" }, description: "Specific NYC venue names with street addresses." },
+      tool: {
+        name: "report_locations",
+        description: "Report the specific NYC venue names and street addresses for the event, or an empty list if they are unknown.",
+        schema: {
+          properties: {
+            locations: { type: "array", items: { type: "string" }, description: "Specific NYC venue names with street addresses." },
+          },
+          required: ["locations"],
         },
-        required: ["locations"],
       },
-    },
+    }, usage);
+    const locations = input.locations;
+    if (!Array.isArray(locations) || locations.some((loc) => typeof loc !== "string" || !loc.trim())) {
+      throw new AiResponseError("invalid_response", `Invalid location response for "${event.title}"`);
+    }
+    counts(locations.length);
+    return locations as string[];
   });
-  const locations = input.locations;
-  if (!Array.isArray(locations) || locations.some((loc) => typeof loc !== "string" || !loc.trim())) {
-    throw new Error(`Invalid location response for "${event.title}"`);
-  }
-  return locations as string[];
 }
 
 async function resolveVagueLocations(
@@ -317,35 +322,30 @@ async function resolveVagueLocations(
   return specificEvents;
 }
 
-async function requestExtraction(client: Anthropic, content: string): Promise<string> {
-  let message;
+async function extractAttempt(client: Anthropic, content: string, attempt: number): Promise<ExtractionPartition | Error> {
   try {
-    // Receive long JSON outputs incrementally so proxies do not close an idle
-    // connection. Validate only the fully aggregated message, never a fragment.
-    message = await client.messages.stream({
-      model: EXTRACTION_MODEL,
-      max_tokens: 32768,
-      messages: [
-        {
-          role: "user",
-          content: `${EXTRACTION_PROMPT}\n\nPage content:\n${content}`,
-        },
-      ],
-    }).finalMessage();
-  } catch (err) {
-    console.error("Claude API call failed:", err);
-    throw err;
+    return await observeAi("extraction", EXTRACTION_MODEL, async ({ usage, counts }) => {
+      // Receive long JSON outputs incrementally; validate the fully aggregated message.
+      const message = await client.messages.stream({
+        model: EXTRACTION_MODEL,
+        max_tokens: 32768,
+        messages: [{ role: "user", content: `${EXTRACTION_PROMPT}\n\nPage content:\n${content}` }],
+      }).finalMessage();
+      usage(message.usage);
+      if (message.stop_reason === "max_tokens") throw new AiResponseError("output_limit", "Extraction response exceeded the output limit");
+      if (!message.stop_reason) throw new AiResponseError("incomplete_response", "Extraction stream ended before completion");
+      const first = message.content[0];
+      const parsed = readExtraction(first?.type === "text" ? first.text : "");
+      if (parsed instanceof Error) throw new AiResponseError("invalid_response", parsed.message, { cause: parsed });
+      counts(parsed.events.length, parsed.rejected.length);
+      return parsed;
+    }, attempt);
+  } catch (error) {
+    // Preserve the existing retry policy: only validated-but-malformed output
+    // gets a fresh extraction attempt here, not transport or truncation errors.
+    if (error instanceof AiResponseError && error.issue === "invalid_response") return error;
+    throw error;
   }
-
-  const text =
-    message.content[0].type === "text" ? message.content[0].text : "";
-  console.log("Claude response length:", text.length, "stop_reason:", message.stop_reason);
-  console.log("Response start:", text.slice(0, 200));
-  console.log("Response end:", text.slice(-200));
-
-  if (message.stop_reason === "max_tokens") throw new Error("Extraction response exceeded the output limit");
-  if (!message.stop_reason) throw new Error("Extraction stream ended before completion");
-  return text;
 }
 
 // Failures are thrown so the source run cannot report a healthy empty result.
@@ -365,10 +365,10 @@ export async function extractEvents(
   const report = options.report;
   console.log(`Content sent: ${content.length} chars`);
 
-  let attempt = readExtraction(await requestExtraction(client, content));
+  let attempt = await extractAttempt(client, content, 1);
   if (attempt instanceof Error || attempt.rejected.length > 0) {
-    console.warn(`Invalid extraction output (${attempt instanceof Error ? attempt.message : attempt.rejected.join("; ")}); retrying once`);
-    const retry = readExtraction(await requestExtraction(client, content));
+    console.warn("Invalid extraction output; retrying once");
+    const retry = await extractAttempt(client, content, 2);
     if (!(retry instanceof Error) && (attempt instanceof Error || retry.rejected.length <= attempt.rejected.length)) {
       attempt = retry;
     }

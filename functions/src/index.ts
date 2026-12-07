@@ -25,6 +25,8 @@ import { parseReplayRequest, replay } from "./services/pipeline/replay.js";
 import { runWithDeadLetter, parseStageTask, type StageDeps, type StageTask } from "./services/pipeline/stages.js";
 import { withRunLease, withStageLease, LeaseBusyError } from "./services/pipeline/leases.js";
 import { authorizeAdminHeader, isAdminToken } from "./services/admin.js";
+import { withAiRun } from "./services/aiMonitor.js";
+import { deleteExpiredAiAttempts, monitorWindow, readAiAttempts, saveAiAttempt } from "./services/aiMonitorStore.js";
 import { timingSafeEqual } from "node:crypto";
 import { Expo, ExpoPushMessage } from "expo-server-sdk";
 
@@ -46,12 +48,13 @@ function hasValidPoshToken(provided: string | undefined): boolean {
 
 // Scheduled/relay work uses token-fenced leases. Busy duplicate deliveries
 // retry instead of acknowledging a run whose first worker may still fail.
-function stageDeps(apiKey: string): StageDeps {
+function stageDeps(apiKey: string, queueAttempt: number): StageDeps {
   return {
     store: firestorePipelineStore(),
     enqueue: cloudTasksEnqueuer(),
     geocode: resolveEventLocation,
-    upsert: (event, geo, addId) => upsertEvent(event, geo, apiKey, addId),
+    upsert: (event, geo, addId, context) => withAiRun({ ...context, queueAttempt }, saveAiAttempt,
+      () => upsertEvent(event, geo, apiKey, addId)),
     exclusive: withStageLease,
   };
 }
@@ -83,7 +86,8 @@ async function runScraper(
   for (const source of sources) {
     try {
       console.log(`Scraping source: ${source.name}`);
-      const summary = await runExtractStage(source, runId, deps, { force: options.force });
+      const summary = await withAiRun({ source: source.name, runId }, saveAiAttempt,
+        () => runExtractStage(source, runId, deps, { force: options.force }));
       ledger[source.name] = summary;
       results.push(describe(summary));
       console.log(describe(summary));
@@ -182,8 +186,9 @@ export const ingestPoshEvents = onRequest(
     const startedAt = Date.now();
     try {
       const leased = await withRunLease(lockId, async () => {
-        const summary = await runExtractStage({ name: "posh", scrape: (cache) => parsePoshPayload(req.body?.events, anthropicApiKey.value(), cache) }, lockId,
-          { store: firestorePipelineStore(), enqueue: cloudTasksEnqueuer() }, { breaker: false });
+        const summary = await withAiRun({ source: "posh", runId: lockId }, saveAiAttempt,
+          () => runExtractStage({ name: "posh", scrape: (cache) => parsePoshPayload(req.body?.events, anthropicApiKey.value(), cache) }, lockId,
+            { store: firestorePipelineStore(), enqueue: cloudTasksEnqueuer() }, { breaker: false }));
         const result = {
           source: "posh",
           status: summary.extracted > 0 || summary.skippedByCache > 0 ? "ok" : "empty",
@@ -228,8 +233,8 @@ function stageWorker(stage: Stage) {
       secrets: stage === "write" ? [anthropicApiKey] : [],
     },
     async (request) => {
-      const deps = stageDeps(stage === "write" ? anthropicApiKey.value() : "");
       const task = parseStageTask(request.data);
+      const deps = stageDeps(stage === "write" ? anthropicApiKey.value() : "", request.retryCount + 1);
       const result = await runWithDeadLetter(
         stage, task, request.retryCount, queue.retryConfig.maxAttempts, deps
       );
@@ -269,6 +274,14 @@ export const replayStage = onCall(
   }
 );
 
+// Read-only dashboard. Raw monitoring documents are not exposed by Firestore rules.
+export const getAiMonitor = onCall({ timeoutSeconds: 15 }, async (request) => {
+  if (!isAdminToken(request.auth?.token)) throw new HttpsError("permission-denied", "Admin only");
+  const hours = monitorWindow(request.data);
+  if (hours === null) throw new HttpsError("invalid-argument", "hours must be 24 or 168");
+  return readAiAttempts(hours);
+});
+
 // Scheduled: runs daily at 3am ET, deletes events that have ended
 export const dailyCleanup = onSchedule(
   {
@@ -293,10 +306,7 @@ export const dailyCleanup = onSchedule(
       .where("endTime", "<", now)
       .get();
 
-    if (snapshot.empty) {
-      console.log("No expired events to clean up");
-      return;
-    }
+    if (snapshot.empty) console.log("No expired events to clean up");
 
     const batchSize = 500;
     let deleted = 0;
@@ -310,7 +320,13 @@ export const dailyCleanup = onSchedule(
       deleted += chunk.length;
     }
 
-    console.log(`Cleaned up ${deleted} expired events`);
+    if (deleted) console.log(`Cleaned up ${deleted} expired events`);
+    try {
+      const attempts = await deleteExpiredAiAttempts(db);
+      if (attempts) console.log(`Cleaned up ${attempts} AI monitoring attempts older than 14 days`);
+    } catch {
+      console.warn("AI monitoring cleanup failed");
+    }
   }
 );
 

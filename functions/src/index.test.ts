@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pipelineGate, pipelineGeocode, pipelineWrite, replayStage, scrapeNow } from "./index.js";
+import { getAiMonitor, pipelineGate, pipelineGeocode, pipelineWrite, replayStage, scrapeNow } from "./index.js";
+
+const monitorRequest = (token?: { email: string; email_verified: boolean }, data: unknown = { hours: 24 }) =>
+  ({ ...(token ? { auth: { token } } : {}), data }) as Parameters<typeof getAiMonitor.run>[0];
+
+test("AI monitoring requires the verified admin and rejects unbounded reads", async () => {
+  const owner = "kalli.feinberg@gmail.com";
+  const denied = { code: "permission-denied" };
+  await assert.rejects(getAiMonitor.run(monitorRequest()), denied);
+  await assert.rejects(getAiMonitor.run(monitorRequest({ email: "other@example.com", email_verified: true })), denied);
+  await assert.rejects(getAiMonitor.run(monitorRequest({ email: owner, email_verified: false })), denied);
+  await assert.rejects(getAiMonitor.run(monitorRequest({ email: owner, email_verified: true }, { hours: 1000 })), { code: "invalid-argument" });
+});
 
 test("compiled Firebase v2 workers retain private IAM, bounded retries, rate budgets and secret separation", () => {
   const workers = [pipelineGate, pipelineGeocode, pipelineWrite];

@@ -5,6 +5,7 @@ import { type ResolvedLocation, isNycForFreeEventUrl, isWithinNycViewbox } from 
 import { resolvedLocationViolations } from "./pipeline/contracts.js";
 import { isUsableEventUrl } from "./eventUrl.js";
 import { forcedToolInput } from "./llmTools.js";
+import { AiResponseError, observeAi } from "./aiMonitor.js";
 import { addDays, etDateParts, etTimestamp } from "./etTime.js";
 
 export function nycDayBounds(timestamp: number): { start: number; end: number } {
@@ -167,28 +168,37 @@ export async function findFuzzyDuplicate(
   // Keep a single provider call below the 300s write-task deadline. Retry
   // at the queue boundary, not inside an SDK whose timeout outlives the task.
   const client = options.client ?? new Anthropic({ apiKey, timeout: 60_000, maxRetries: 0 });
-  const input = await forcedToolInput(client, {
-    model: "claude-haiku-4-5-20251001",
-    maxTokens: 128,
-    prompt: duplicatePrompt(event, startDate, candidates),
-    tool: {
-      name: "report_duplicate",
-      description: "Report which existing event, if any, is the same real-world event as the new event.",
-      schema: {
-        properties: {
-          match: {
-            type: "string",
-            enum: ["none", ...candidates.map((_, index) => String(index))],
-            description: "The number of the matching existing event, or \"none\".",
+  const model = "claude-haiku-4-5-20251001";
+  return observeAi("duplicate_match", model, async ({ usage, counts }) => {
+    const input = await forcedToolInput(client, {
+      model,
+      maxTokens: 128,
+      prompt: duplicatePrompt(event, startDate, candidates),
+      tool: {
+        name: "report_duplicate",
+        description: "Report which existing event, if any, is the same real-world event as the new event.",
+        schema: {
+          properties: {
+            match: {
+              type: "string",
+              enum: ["none", ...candidates.map((_, index) => String(index))],
+              description: "The number of the matching existing event, or \"none\".",
+            },
           },
+          required: ["match"],
         },
-        required: ["match"],
       },
-    },
-  });
+    }, usage);
 
-  const index = parseDuplicateResponse(typeof input.match === "string" ? input.match : "", candidates.length);
-  return index === null ? null : candidates[index].id;
+    let index: number | null;
+    try {
+      index = parseDuplicateResponse(typeof input.match === "string" ? input.match : "", candidates.length);
+    } catch (error) {
+      throw new AiResponseError("invalid_response", "Invalid duplicate-matching response", { cause: error });
+    }
+    counts(index === null ? 0 : 1);
+    return index === null ? null : candidates[index].id;
+  });
 }
 
 export type UpsertOutcome =

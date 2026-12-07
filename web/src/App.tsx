@@ -346,6 +346,7 @@ function AppContent({ user, displayName }: { user: User | null; displayName: str
                     setShowProfileMenu(false);
                   } }}>
                     <a href="/privacy">Privacy policy</a>
+                    {user.email === ADMIN_EMAIL && user.emailVerified && <a href="/admin/ai-monitor">AI monitoring</a>}
                     <button onClick={() => { setShowProfileMenu(false); signOut().catch(() => alert('Could not sign out. Please try again.')); }}>Sign out</button>
                     <button className="danger" onClick={() => {
                       if (confirm('Delete your account? This will permanently remove all your data and cannot be undone.')) {
