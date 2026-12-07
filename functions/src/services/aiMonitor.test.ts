@@ -41,7 +41,12 @@ test("extraction attempts report malformed output and a successful retry, then r
     assert.equal(entry.runId, context.runId);
     assert.ok(entry.durationMs >= 0);
   }
-  assert.doesNotMatch(JSON.stringify(entries), /raw source page|raw response|secret|event title|42nd Street/);
+  assert.doesNotMatch(JSON.stringify(entries), /raw source page|raw response|secret/);
+  assert.equal(entries[0].decisions, undefined);
+  assert.equal(entries[1].decisions?.[0].subject, event.title);
+  assert.equal(entries[1].decisions?.[0].choice, "Limited run");
+  assert.equal(entries[2].decisions?.[0].facts[0].value, "Various locations");
+  assert.deepEqual(entries[2].decisions?.[0].alternatives, ["89 East 42nd Street, Manhattan"]);
 });
 
 test("partially usable batches and fully rejected batches are distinct, without changing retry behavior", async () => {
@@ -64,6 +69,9 @@ test("duplicate matching records queue and replay identity and distinguishes no 
     [{ id: "event1", title: "Old event", location: "Old location", startTime: Timestamp.fromMillis(0) }], "secret", { client });
   assert.equal(await withAiRun({ ...context, queueAttempt: 2, replayId: "replay-1" }, sink, match), null);
   await assert.rejects(withAiRun({ ...context, queueAttempt: 3, replayId: "replay-1" }, sink, match), /Invalid duplicate-matching response/);
+  assert.equal(entries[0].decisions?.[0].choice, "No duplicate found");
+  assert.match(entries[0].decisions?.[0].alternatives?.[0] ?? "", /Old event/);
+  assert.equal(entries[1].decisions, undefined);
   assert.deepEqual(entries.map((entry) => [entry.step, entry.queueAttempt, entry.replayId, entry.status, entry.resultCount, entry.issue]), [
     ["duplicate_match", 2, "replay-1", "ok", 0, undefined],
     ["duplicate_match", 3, "replay-1", "error", undefined, "invalid_response"],

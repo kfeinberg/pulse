@@ -6,6 +6,7 @@ import { resolvedLocationViolations } from "./pipeline/contracts.js";
 import { isUsableEventUrl } from "./eventUrl.js";
 import { forcedToolInput } from "./llmTools.js";
 import { AiResponseError, observeAi } from "./aiMonitor.js";
+import { ALTERNATIVES_LIMIT, reviewSource, reviewText } from "./aiDecision.js";
 import { addDays, etDateParts, etTimestamp } from "./etTime.js";
 
 export function nycDayBounds(timestamp: number): { start: number; end: number } {
@@ -169,7 +170,7 @@ export async function findFuzzyDuplicate(
   // at the queue boundary, not inside an SDK whose timeout outlives the task.
   const client = options.client ?? new Anthropic({ apiKey, timeout: 60_000, maxRetries: 0 });
   const model = "claude-haiku-4-5-20251001";
-  return observeAi("duplicate_match", model, async ({ usage, counts }) => {
+  return observeAi("duplicate_match", model, async ({ usage, counts, decisions }) => {
     const input = await forcedToolInput(client, {
       model,
       maxTokens: 128,
@@ -197,6 +198,21 @@ export async function findFuzzyDuplicate(
       throw new AiResponseError("invalid_response", "Invalid duplicate-matching response", { cause: error });
     }
     counts(index === null ? 0 : 1);
+    decisions(() => {
+      const describe = (candidate: DuplicateCandidate) =>
+        `${reviewText(candidate.title)} · ${reviewText(candidate.location)} · ${candidate.startTime.toDate().toISOString()}`;
+      return [{
+        subject: reviewText(event.title),
+        choice: index === null ? "No duplicate found" : `Matched option ${index + 1}: ${describe(candidates[index])}`,
+        facts: [
+          { label: "Incoming location", value: reviewText(event.location) },
+          { label: "Incoming start", value: startDate.toISOString() },
+        ],
+        alternatives: candidates.slice(0, ALTERNATIVES_LIMIT).map((candidate, i) => `${i + 1}. ${describe(candidate)}`),
+        alternativeCount: candidates.length,
+        ...reviewSource(event.sourceUrl),
+      }];
+    });
     return index === null ? null : candidates[index].id;
   });
 }

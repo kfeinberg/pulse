@@ -45,3 +45,29 @@
 .ai-status.partial { background: #fff1d6; color: #74500a; }
 .ai-status.error { background: #feeaea; color: #922626; }
 .ai-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; justify-content: space-between; margin-top: .75rem; color: var(--muted); font-size: .85rem; }
+.ai-review-filter { align-self: center; display: flex; align-items: center; gap: .45rem; font-size: .85rem; }
+.ai-toolbar .ai-review-filter input { width: 1.1rem; min-height: auto; height: 1.1rem; }
+.ai-review-action { white-space: nowrap; }
+.panel-dialog.ai-review-dialog { color: #1a1a1a; --ink: #1a1a1a; --muted: #606060; --line: #e7e5e3; --paper: #f7f6f4; background: var(--paper); width: min(46rem, calc(100% - 1.5rem)); max-width: none; max-height: calc(100dvh - 1.5rem); overflow: auto; }
+.ai-review-content { padding: clamp(.8rem, 3vw, 1.5rem); line-height: 1.45; }
+.ai-review-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.ai-review-header h2 { font-size: clamp(1.3rem, 4vw, 1.8rem); }
+.ai-review-choices { display: grid; gap: .85rem; }
+.ai-choice { min-width: 0; border: 1px solid #e7e5e3; border-radius: 12px; background: white; padding: 1rem; overflow-wrap: anywhere; }
+.ai-choice > :is(p, dl, details, div, form) { margin-block: .6rem; }
+.ai-choice h3 { font-size: 1.08rem; }
+.ai-choice-value { background: #f7f6f4; padding: .4rem .55rem; border-radius: 7px; }
+.ai-choice-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: .5rem 1rem; font-size: .85rem; }
+.ai-choice-facts dt { color: #585553; font-size: .78rem; font-weight: 700; }
+.ai-choice summary { cursor: pointer; font-weight: 650; }
+.ai-choice ul { margin: .4rem 1.35rem; font-size: .88rem; }
+.ai-choice a { color: #214e91; font-size: .85rem; }
+.ai-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.ai-verdict > span { font-weight: 700; }
+.ai-verdict button[aria-pressed='true'] { background: #1a1a1a; color: white; }
+.ai-correction { display: grid; gap: .45rem; }
+.ai-correction label { font-size: .88rem; font-weight: 650; }
+.ai-correction textarea { width: 100%; resize: vertical; border: 1px solid #a6a19e; border-radius: 8px; padding: .55rem; font: inherit; }
+.ai-saved-verdict { color: #285d48; font-size: .875rem; white-space: pre-wrap; }
+.ai-saved-verdict span { color: #1a1a1a; }
+.ai-review-error { color: #922626; font-size: .875rem; }

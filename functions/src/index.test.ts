@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getAiMonitor, pipelineGate, pipelineGeocode, pipelineWrite, replayStage, scrapeNow } from "./index.js";
+import { getAiDecisions, getAiMonitor, pipelineGate, pipelineGeocode, pipelineWrite, replayStage, saveAiFeedback, scrapeNow } from "./index.js";
 
 const monitorRequest = (token?: { email: string; email_verified: boolean }, data: unknown = { hours: 24 }) =>
   ({ ...(token ? { auth: { token } } : {}), data }) as Parameters<typeof getAiMonitor.run>[0];
@@ -12,6 +12,15 @@ test("AI monitoring requires the verified admin and rejects unbounded reads", as
   await assert.rejects(getAiMonitor.run(monitorRequest({ email: "other@example.com", email_verified: true })), denied);
   await assert.rejects(getAiMonitor.run(monitorRequest({ email: owner, email_verified: false })), denied);
   await assert.rejects(getAiMonitor.run(monitorRequest({ email: owner, email_verified: true }, { hours: 1000 })), { code: "invalid-argument" });
+});
+
+test("decision details and feedback both reject anonymous, other, and unverified accounts before database access", async () => {
+  for (const endpoint of [getAiDecisions, saveAiFeedback]) {
+    for (const token of [undefined, { email: "not-admin@example.com", email_verified: true }, { email: "kalli.feinberg@gmail.com", email_verified: false }]) {
+      await assert.rejects(endpoint.run(monitorRequest(token)), { code: "permission-denied" });
+    }
+    await assert.rejects(endpoint.run(monitorRequest({ email: "kalli.feinberg@gmail.com", email_verified: true })), { code: "invalid-argument" });
+  }
 });
 
 test("compiled Firebase v2 workers retain private IAM, bounded retries, rate budgets and secret separation", () => {

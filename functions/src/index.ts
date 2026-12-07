@@ -27,6 +27,8 @@ import { withRunLease, withStageLease, LeaseBusyError } from "./services/pipelin
 import { authorizeAdminHeader, isAdminToken } from "./services/admin.js";
 import { withAiRun } from "./services/aiMonitor.js";
 import { deleteExpiredAiAttempts, monitorWindow, readAiAttempts, saveAiAttempt } from "./services/aiMonitorStore.js";
+import { parseAttemptKey, parseReview, readAiDecisions, recordAiReview } from "./services/aiFeedback.js";
+import { CORRECTION_LIMIT } from "./services/aiDecision.js";
 import { timingSafeEqual } from "node:crypto";
 import { Expo, ExpoPushMessage } from "expo-server-sdk";
 
@@ -274,12 +276,30 @@ export const replayStage = onCall(
   }
 );
 
-// Read-only dashboard. Raw monitoring documents are not exposed by Firestore rules.
+// Raw monitoring and feedback documents are not exposed by Firestore rules.
 export const getAiMonitor = onCall({ timeoutSeconds: 15 }, async (request) => {
   if (!isAdminToken(request.auth?.token)) throw new HttpsError("permission-denied", "Admin only");
   const hours = monitorWindow(request.data);
   if (hours === null) throw new HttpsError("invalid-argument", "hours must be 24 or 168");
   return readAiAttempts(hours);
+});
+
+export const getAiDecisions = onCall({ timeoutSeconds: 15 }, async (request) => {
+  if (!isAdminToken(request.auth?.token)) throw new HttpsError("permission-denied", "Admin only");
+  const key = parseAttemptKey(request.data);
+  if (!key) throw new HttpsError("invalid-argument", "Invalid monitoring attempt");
+  const result = await readAiDecisions(key);
+  if (!result) throw new HttpsError("not-found", "Monitoring attempt not found");
+  return result;
+});
+
+export const saveAiFeedback = onCall({ timeoutSeconds: 15 }, async (request) => {
+  if (!isAdminToken(request.auth?.token)) throw new HttpsError("permission-denied", "Admin only");
+  const review = parseReview(request.data);
+  if (!review) throw new HttpsError("invalid-argument", `Invalid review. A No answer requires a correction of 1–${CORRECTION_LIMIT} characters.`);
+  const result = await recordAiReview(review);
+  if (!result) throw new HttpsError("not-found", "This choice is no longer available for review");
+  return result;
 });
 
 // Scheduled: runs daily at 3am ET, deletes events that have ended

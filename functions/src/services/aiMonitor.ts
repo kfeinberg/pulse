@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import Anthropic from "@anthropic-ai/sdk";
+import { REVIEW_LIMIT, type AiDecision } from "./aiDecision.js";
 
 export const AI_STEPS = ["extraction", "venue_lookup", "duplicate_match"] as const;
 export type AiStep = typeof AI_STEPS[number];
@@ -36,6 +37,8 @@ export interface AiAttempt extends RunContext {
   outputTokens?: number;
   resultCount?: number;
   rejectedCount?: number;
+  decisions?: AiDecision[];
+  decisionCount?: number;
 }
 
 type Sink = (entry: AiAttempt) => Promise<unknown>;
@@ -93,15 +96,16 @@ function classify(error: unknown): AiIssue {
 interface AttemptDetails {
   usage(value: Usage | undefined): void;
   counts(resultCount: number, rejectedCount?: number): void;
+  decisions(build: () => AiDecision[], total?: number): void;
 }
 
 const nonnegative = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 export async function observeAi<T>(step: AiStep, model: string, work: (details: AttemptDetails) => Promise<T>, attempt = 1): Promise<T> {
   const current = scope.getStore();
-  if (!current) return work({ usage() {}, counts() {} });
+  if (!current) return work({ usage() {}, counts() {}, decisions() {} });
   const start = performance.now();
-  const fields: Pick<AiAttempt, "inputTokens" | "outputTokens" | "resultCount" | "rejectedCount"> = {};
+  const fields: Pick<AiAttempt, "inputTokens" | "outputTokens" | "resultCount" | "rejectedCount" | "decisions" | "decisionCount"> = {};
   let issue: AiIssue | undefined;
   try {
     return await work({
@@ -115,6 +119,17 @@ export async function observeAi<T>(step: AiStep, model: string, work: (details: 
       counts(resultCount, rejectedCount) {
         if (nonnegative(resultCount)) fields.resultCount = resultCount;
         if (nonnegative(rejectedCount)) fields.rejectedCount = rejectedCount;
+      },
+      decisions(build, total) {
+        try {
+          const rows = build();
+          if (!rows.length) return;
+          fields.decisions = rows.slice(0, REVIEW_LIMIT);
+          fields.decisionCount = Math.max(rows.length, total ?? 0);
+        } catch {
+          // Display-only telemetry must never change an extraction/write outcome.
+          console.warn("AI choice summary could not be captured");
+        }
       },
     });
   } catch (error) {

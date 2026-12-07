@@ -6,6 +6,7 @@ import { addDays, etTimestamp, type DateParts } from "./etTime.js";
 import { resolveEventbriteUrl } from "./eventUrl.js";
 import { forcedToolInput } from "./llmTools.js";
 import { AiResponseError, observeAi } from "./aiMonitor.js";
+import { REVIEW_LIMIT, reviewSource, reviewText } from "./aiDecision.js";
 import { temporalExclusionReason } from "./temporalFilter.js";
 
 // A batch that produced usable events but not a complete, trustworthy result
@@ -255,9 +256,9 @@ function readExtraction(text: string): ExtractionPartition | Error {
   }
 }
 
-async function lookupVenueLocations(client: Anthropic, event: ExtractedEvent): Promise<string[]> {
+async function lookupVenueLocations(client: Anthropic, event: ExtractedEvent, sourceUrl: string): Promise<string[]> {
   const model = "claude-haiku-4-5-20251001";
-  return observeAi("venue_lookup", model, async ({ usage, counts }) => {
+  return observeAi("venue_lookup", model, async ({ usage, counts, decisions }) => {
     const input = await forcedToolInput(client, {
       model,
       maxTokens: 2048,
@@ -282,6 +283,14 @@ Report them with the report_locations tool. Each location must be a specific ven
       throw new AiResponseError("invalid_response", `Invalid location response for "${event.title}"`);
     }
     counts(locations.length);
+    decisions(() => [{
+      subject: reviewText(event.title),
+      choice: locations.length ? `Suggested ${locations.length} ${locations.length === 1 ? "location" : "locations"}` : "No specific location found",
+      facts: [{ label: "Original location", value: reviewText(event.location) }],
+      alternatives: locations.slice(0, 30).map((location: string) => reviewText(location)),
+      alternativeCount: locations.length,
+      ...reviewSource(sourceUrl),
+    }]);
     return locations as string[];
   });
 }
@@ -289,6 +298,7 @@ Report them with the report_locations tool. Each location must be a specific ven
 async function resolveVagueLocations(
   events: ExtractedEvent[],
   client: Anthropic,
+  sourceUrl: string,
   report?: ExtractionReport
 ): Promise<ExtractedEvent[]> {
   const vagueEvents = events.filter((e) => isVagueLocation(e.location));
@@ -300,7 +310,7 @@ async function resolveVagueLocations(
   for (const event of vagueEvents) {
     let locations: string[];
     try {
-      locations = await lookupVenueLocations(client, event);
+      locations = await lookupVenueLocations(client, event, sourceUrl);
     } catch (err) {
       // A failed resolution must not stage the source item as a success. With
       // a report, only this event is held back; its siblings still publish.
@@ -322,9 +332,9 @@ async function resolveVagueLocations(
   return specificEvents;
 }
 
-async function extractAttempt(client: Anthropic, content: string, attempt: number): Promise<ExtractionPartition | Error> {
+async function extractAttempt(client: Anthropic, content: string, sourceUrl: string, attempt: number): Promise<ExtractionPartition | Error> {
   try {
-    return await observeAi("extraction", EXTRACTION_MODEL, async ({ usage, counts }) => {
+    return await observeAi("extraction", EXTRACTION_MODEL, async ({ usage, counts, decisions }) => {
       // Receive long JSON outputs incrementally; validate the fully aggregated message.
       const message = await client.messages.stream({
         model: EXTRACTION_MODEL,
@@ -338,6 +348,22 @@ async function extractAttempt(client: Anthropic, content: string, attempt: numbe
       const parsed = readExtraction(first?.type === "text" ? first.text : "");
       if (parsed instanceof Error) throw new AiResponseError("invalid_response", parsed.message, { cause: parsed });
       counts(parsed.events.length, parsed.rejected.length);
+      if (parsed.events.length) {
+        decisions(() => parsed.events.slice(0, REVIEW_LIMIT).map((event) => ({
+          subject: reviewText(event.title),
+          choice: ({ scheduled_event: "Scheduled event", limited_run: "Limited run", permanent_attraction: "Permanent attraction (exclude from feed)" })[event.temporalStatus],
+          facts: [
+            { label: "Category", value: reviewText(event.category) },
+            { label: "Location", value: reviewText(event.location) },
+            { label: "Start (NYC)", value: reviewText(`${event.date} ${event.startTime}`) },
+            { label: "End (NYC)", value: reviewText(`${event.endDate || event.date} ${event.endTime}`) },
+            { label: "Timing evidence", value: reviewText(event.temporalEvidence, 240) },
+          ].filter(({ value }) => value),
+          ...reviewSource(sourceUrl),
+        })), parsed.events.length);
+      } else if (!parsed.rejected.length) {
+        decisions(() => [{ subject: "Source extraction batch", choice: "No events found", facts: [], ...reviewSource(sourceUrl) }]);
+      }
       return parsed;
     }, attempt);
   } catch (error) {
@@ -365,10 +391,10 @@ export async function extractEvents(
   const report = options.report;
   console.log(`Content sent: ${content.length} chars`);
 
-  let attempt = await extractAttempt(client, content, 1);
+  let attempt = await extractAttempt(client, content, sourceUrl, 1);
   if (attempt instanceof Error || attempt.rejected.length > 0) {
     console.warn("Invalid extraction output; retrying once");
-    const retry = await extractAttempt(client, content, 2);
+    const retry = await extractAttempt(client, content, sourceUrl, 2);
     if (!(retry instanceof Error) && (attempt instanceof Error || retry.rejected.length <= attempt.rejected.length)) {
       attempt = retry;
     }
@@ -397,7 +423,7 @@ export async function extractEvents(
   // not trigger extra model calls.
   const resolvedEvents = sourceName === "nycforfree"
     ? temporalEvents // The scraper overlays the source's actual addresses/pins; do not guess chain locations.
-    : await resolveVagueLocations(temporalEvents, client, report);
+    : await resolveVagueLocations(temporalEvents, client, sourceUrl, report);
 
   return Promise.all(resolvedEvents.map(async (e) => {
     const { startTimestamp, endTimestamp } = parseEventTimes(e.date, e.startTime, e.endTime, e.endDate);

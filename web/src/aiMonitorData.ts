@@ -32,6 +32,24 @@ export interface Attempt {
   rejectedCount?: number;
   attempt: number;
   queueAttempt?: number;
+  decisionCount?: number;
+}
+
+export interface AiDecision {
+  subject: string;
+  choice: string;
+  facts: { label: string; value: string }[];
+  sourceUrl?: string;
+  alternatives?: string[];
+  alternativeCount?: number;
+}
+
+export type ReviewInput = { verdict: 'yes' } | { verdict: 'no'; correction: string };
+export type SavedReview = ReviewInput & { updatedAtMs: number };
+export interface DecisionBatch {
+  decisionCount: number;
+  decisions: AiDecision[];
+  reviews: Record<string, SavedReview>;
 }
 
 export interface MonitorSnapshot {

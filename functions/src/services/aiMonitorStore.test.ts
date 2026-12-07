@@ -20,13 +20,17 @@ test("reads are bounded per step and explicitly project the allowed fields", asy
       assert.equal(name, "_aiMonitor");
       return { doc: (step: string) => ({ collection(nested: string) {
         assert.equal(nested, "attempts");
-        return { where: (...where: unknown[]) => ({ orderBy: (...order: unknown[]) => ({ limit: (limit: number) => ({ get: async () => {
+        return { where: (...where: unknown[]) => ({ orderBy: (...order: unknown[]) => ({ limit: (limit: number) => ({ select: (...fields: string[]) => {
+          assert.ok(fields.includes("decisionCount"));
+          assert.ok(!fields.includes("decisions"));
+          return { get: async () => {
           queries.push([step, where, order, limit]);
           const size = step === "extraction" ? ATTEMPTS_PER_STEP + 1 : step === "venue_lookup" ? 1 : 0;
           return { size, docs: Array.from({ length: size }, (_, i) => ({ id: `entry-${i}`, data: () => ({
             source: "dice", runId: "run", model: "model", attempt: 1, completedAtMs: now - i, durationMs: 1, status: "ok",
             privatePrompt: "must not leak", inputTokens: 0,
           }) })) };
+        } };
         } }) }) }) };
       } }) };
     },

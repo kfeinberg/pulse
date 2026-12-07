@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AiDecisionReview } from './AiDecisionReview';
 import { ADMIN_EMAIL } from './categories';
 import { getAiMonitor, onAuthChange, signInWithGoogle, signOut, type User } from './firebase';
 import { filterAttempts, ISSUES, STEPS, summarize, type Attempt, type MonitorSnapshot, type OutcomeFilter, type Step, type WindowHours } from './aiMonitorData';
@@ -63,6 +64,8 @@ function MonitorData() {
   const [outcome, setOutcome] = useState<OutcomeFilter>('all');
   const [runId, setRunId] = useState('');
   const [visible, setVisible] = useState(PAGE_SIZE);
+  const [reviewing, setReviewing] = useState<Attempt>();
+  const [withChoices, setWithChoices] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -84,7 +87,7 @@ function MonitorData() {
 
   const attempts = snapshot?.steps.flatMap((group) => group.attempts) ?? [];
   const sources = [...new Set(attempts.map((row) => row.source))].sort();
-  const filtered = filterAttempts(attempts, { step, source, outcome, runId });
+  const filtered = filterAttempts(withChoices ? attempts.filter((entry) => entry.decisionCount) : attempts, { step, source, outcome, runId });
   function selectWindow(value: WindowHours) {
     setSnapshot(undefined);
     setLoading(true);
@@ -128,6 +131,7 @@ function MonitorData() {
             {sources.map((value) => <option value={value} key={value}>{value}</option>)}
           </select></label>
           <label className="field ai-run-filter">Run or replay ID<input type="search" placeholder="Search IDs" value={runId} maxLength={128} onChange={(event) => { setRunId(event.target.value); setVisible(PAGE_SIZE); }} /></label>
+          <label className="ai-review-filter"><input type="checkbox" checked={withChoices} onChange={(event) => { setWithChoices(event.target.checked); setVisible(PAGE_SIZE); }} /> Reviewable choices only</label>
         </div>
         {snapshot.steps.some((group) => group.truncated) && <p className="ai-note">Filters apply to the loaded attempts, up to the latest {snapshot.limitPerStep} per step.</p>}
         {!attempts.length ? <p className="ai-empty">No AI attempts have been recorded in this window. Activity appears here after Pulse makes a model call.</p>
@@ -135,8 +139,8 @@ function MonitorData() {
             : <>
               <div className="ai-table-wrap" role="region" aria-label="AI attempt history" tabIndex={0}>
                 <table className="ai-table">
-                  <thead><tr><th scope="col">Time (ET)</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Source / run</th><th scope="col">Latency</th><th scope="col">Tokens in / out</th></tr></thead>
-                  <tbody>{filtered.slice(0, visible).map((entry) => <AttemptRow entry={entry} key={entry.id} />)}</tbody>
+                  <thead><tr><th scope="col">Time (ET)</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Source / run</th><th scope="col">Feedback</th><th scope="col">Latency</th><th scope="col">Tokens in / out</th></tr></thead>
+                  <tbody>{filtered.slice(0, visible).map((entry) => <AttemptRow entry={entry} key={entry.id} review={() => setReviewing(entry)} />)}</tbody>
                 </table>
               </div>
               <div className="ai-pagination">
@@ -146,6 +150,7 @@ function MonitorData() {
             </>}
       </section>
     </>}
+    {reviewing && <AiDecisionReview key={reviewing.id} attempt={reviewing} close={() => setReviewing(undefined)} />}
   </>;
 }
 
@@ -173,7 +178,7 @@ function StepCard({ group, selected, limit, select }: { group: MonitorSnapshot['
   </article>;
 }
 
-function AttemptRow({ entry }: { entry: Attempt }) {
+function AttemptRow({ entry, review }: { entry: Attempt; review: () => void }) {
   const output = entry.resultCount === undefined ? null
     : entry.step === 'extraction' ? `${entry.resultCount} valid · ${entry.rejectedCount ?? 0} rejected`
       : entry.step === 'venue_lookup' ? `${entry.resultCount} ${entry.resultCount === 1 ? 'location' : 'locations'} found`
@@ -189,6 +194,7 @@ function AttemptRow({ entry }: { entry: Attempt }) {
       {entry.replayId && <small>Replay: {entry.replayId}</small>}
       {(entry.attempt > 1 || (entry.queueAttempt ?? 0) > 1) && <small>{entry.attempt > 1 ? `Model attempt ${entry.attempt}` : `Queue attempt ${entry.queueAttempt}`}</small>}
     </td>
+    <td className="ai-review-action">{entry.decisionCount ? <button className="text-button" type="button" onClick={review} aria-label={`Review choices for ${STEPS[entry.step].label}, ${entry.source}, ${DATE.format(entry.completedAtMs)} ET`}>Review choices</button> : '—'}</td>
     <td>{duration(entry.durationMs)}</td>
     <td>{entry.inputTokens === undefined ? '—' : NUMBER.format(entry.inputTokens)} / {entry.outputTokens === undefined ? '—' : NUMBER.format(entry.outputTokens)}</td>
   </tr>;

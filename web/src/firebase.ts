@@ -27,7 +27,7 @@ import {
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { AppEvent, Comment, Report, ReportCategory, UserProfile, FlagReason } from './types';
 import { eventCategory } from '../../shared/eventCategories';
-import type { MonitorSnapshot, WindowHours } from './aiMonitorData';
+import type { DecisionBatch, MonitorSnapshot, ReviewInput, SavedReview, Step, WindowHours } from './aiMonitorData';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -196,6 +196,17 @@ export async function deleteAccount(): Promise<void> {
 export async function getAiMonitor(hours: WindowHours): Promise<MonitorSnapshot> {
   const call = httpsCallable<{ hours: WindowHours }, MonitorSnapshot>(functions, 'getAiMonitor', { timeout: 20_000 });
   return (await call({ hours })).data;
+}
+
+interface AttemptKey { step: Step; attemptId: string }
+export async function getAiDecisions(key: AttemptKey): Promise<DecisionBatch> {
+  const call = httpsCallable<AttemptKey, DecisionBatch>(functions, 'getAiDecisions', { timeout: 20_000 });
+  return (await call(key)).data;
+}
+
+export async function saveAiFeedback(key: AttemptKey, index: number, review: ReviewInput): Promise<SavedReview> {
+  const call = httpsCallable<AttemptKey & { index: number } & ReviewInput, SavedReview>(functions, 'saveAiFeedback', { timeout: 20_000 });
+  return (await call({ ...key, index, ...review })).data;
 }
 
 // Flags
