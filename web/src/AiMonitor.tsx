@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AiDecisionReview } from './AiDecisionReview';
 import { ADMIN_EMAIL } from './categories';
 import { getAiMonitor, onAuthChange, signInWithGoogle, signOut, type User } from './firebase';
-import { filterAttempts, ISSUES, STEPS, summarize, type Attempt, type MonitorSnapshot, type OutcomeFilter, type Step, type WindowHours } from './aiMonitorData';
+import { DECISION_RESULTS, filterAttempts, ISSUES, STEPS, summarize, type Attempt, type DecisionResultFilter, type MonitorSnapshot, type OutcomeFilter, type Step, type WindowHours } from './aiMonitorData';
 import './aiMonitor.css';
 
 const NUMBER = new Intl.NumberFormat('en-US');
@@ -62,6 +62,7 @@ function MonitorData() {
   const [step, setStep] = useState<Step | 'all'>('all');
   const [source, setSource] = useState('');
   const [outcome, setOutcome] = useState<OutcomeFilter>('all');
+  const [result, setResult] = useState<DecisionResultFilter>('all');
   const [runId, setRunId] = useState('');
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [reviewing, setReviewing] = useState<Attempt>();
@@ -87,7 +88,12 @@ function MonitorData() {
 
   const attempts = snapshot?.steps.flatMap((group) => group.attempts) ?? [];
   const sources = [...new Set(attempts.map((row) => row.source))].sort();
-  const filtered = filterAttempts(withChoices ? attempts.filter((entry) => entry.decisionCount) : attempts, { step, source, outcome, runId });
+  const filtered = filterAttempts(withChoices ? attempts.filter((entry) => entry.decisionCount) : attempts, { step, source, outcome, runId, result });
+  function selectStep(value: Step | 'all') {
+    setStep(value);
+    if (value !== 'all' && result !== 'all' && DECISION_RESULTS[result].step !== value) setResult('all');
+    setVisible(PAGE_SIZE);
+  }
   function selectWindow(value: WindowHours) {
     setSnapshot(undefined);
     setLoading(true);
@@ -111,16 +117,21 @@ function MonitorData() {
     {snapshot && <>
       <section className="ai-steps" aria-label="AI step summaries">
         {snapshot.steps.map((group) => <StepCard key={group.step} group={group} selected={step === group.step}
-          limit={snapshot.limitPerStep} select={() => { setStep(step === group.step ? 'all' : group.step); setVisible(PAGE_SIZE); }} />)}
+          limit={snapshot.limitPerStep} select={() => selectStep(step === group.step ? 'all' : group.step)} />)}
       </section>
       <p className="ai-note">Summaries cover completed, recorded model attempts in this window. Cache hits and rule-based decisions do not call the model. Provider SDK retries may be included inside one attempt.</p>
       <section className="ai-history" aria-labelledby="ai-history-title">
         <h2 id="ai-history-title">Recent attempts</h2>
         <div className="ai-toolbar ai-filters">
-          <label className="field">Step<select value={step} onChange={(event) => { setStep(event.target.value as Step | 'all'); setVisible(PAGE_SIZE); }}>
+          <label className="field">Step<select value={step} onChange={(event) => selectStep(event.target.value as Step | 'all')}>
             <option value="all">All steps</option>
             {Object.entries(STEPS).map(([key, value]) => <option value={key} key={key}>{value.label}</option>)}
           </select></label>
+          {step !== 'extraction' && <label className="field">Decision result<select value={result} onChange={(event) => { setResult(event.target.value as DecisionResultFilter); setVisible(PAGE_SIZE); }}>
+            <option value="all">All decision results</option>
+            {Object.entries(DECISION_RESULTS).filter(([, value]) => step === 'all' || value.step === step)
+              .map(([key, value]) => <option value={key} key={key}>{value.label}</option>)}
+          </select></label>}
           <label className="field">Outcome<select value={outcome} onChange={(event) => { setOutcome(event.target.value as OutcomeFilter); setVisible(PAGE_SIZE); }}>
             <option value="all">All outcomes</option>
             {Object.entries(outcomes).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
@@ -181,8 +192,8 @@ function StepCard({ group, selected, limit, select }: { group: MonitorSnapshot['
 function AttemptRow({ entry, review }: { entry: Attempt; review: () => void }) {
   const output = entry.resultCount === undefined ? null
     : entry.step === 'extraction' ? `${entry.resultCount} valid · ${entry.rejectedCount ?? 0} rejected`
-      : entry.step === 'venue_lookup' ? `${entry.resultCount} ${entry.resultCount === 1 ? 'location' : 'locations'} found`
-        : entry.resultCount ? 'Match found' : 'No match';
+      : entry.step === 'venue_lookup' ? entry.resultCount === 0 ? 'No location found' : `${entry.resultCount} ${entry.resultCount === 1 ? 'location' : 'locations'} found`
+        : entry.resultCount ? 'Duplicate found' : 'No match';
   return <tr>
     <td><time dateTime={new Date(entry.completedAtMs).toISOString()}>{DATE.format(entry.completedAtMs)}</time></td>
     <td>{STEPS[entry.step].label}<small>{entry.model}</small></td>

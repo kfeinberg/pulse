@@ -8,6 +8,12 @@ export type WindowHours = 24 | 168;
 export type Outcome = 'ok' | 'partial' | 'error';
 export type OutcomeFilter = 'all' | Outcome;
 
+export const DECISION_RESULTS = {
+  duplicate_found: { step: 'duplicate_match', label: 'Duplicate found' },
+  location_not_found: { step: 'venue_lookup', label: 'No location found' },
+} as const satisfies Record<string, { step: Step; label: string }>;
+export type DecisionResultFilter = 'all' | keyof typeof DECISION_RESULTS;
+
 export const ISSUES: Record<string, string> = {
   invalid_response: 'Invalid model response', output_limit: 'Output token limit', incomplete_response: 'Incomplete response',
   billing: 'Provider billing or credit balance', rate_limit: 'Provider rate limit', authentication: 'Provider authentication',
@@ -71,10 +77,18 @@ export function summarize(attempts: Attempt[]) {
   };
 }
 
-export function filterAttempts(attempts: Attempt[], filters: { step: 'all' | Step; source: string; outcome: OutcomeFilter; runId: string }) {
+function matchesDecisionResult(entry: Attempt, result: DecisionResultFilter): boolean {
+  if (result === 'all') return true;
+  if (entry.step !== DECISION_RESULTS[result].step || entry.status !== 'ok') return false;
+  // An unset count (for example, an interrupted call) is not a zero-result decision.
+  return result === 'duplicate_found' ? entry.resultCount === 1 : entry.resultCount === 0;
+}
+
+export function filterAttempts(attempts: Attempt[], filters: { step: 'all' | Step; source: string; outcome: OutcomeFilter; runId: string; result?: DecisionResultFilter }) {
   const term = filters.runId.trim().toLowerCase();
   return attempts.filter((entry) =>
     (filters.step === 'all' || entry.step === filters.step) &&
+    matchesDecisionResult(entry, filters.result ?? 'all') &&
     (!filters.source || entry.source === filters.source) &&
     (filters.outcome === 'all' || entry.status === filters.outcome) &&
     (!term || entry.runId.toLowerCase().includes(term) || entry.replayId?.toLowerCase().includes(term))
